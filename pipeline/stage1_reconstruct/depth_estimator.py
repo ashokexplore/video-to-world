@@ -180,7 +180,9 @@ class ReconConfig:
     mask_sky: bool = False            # drop bright, flat regions touching the top edge (outdoor)
     mask_occluders: bool = False      # drop top-to-bottom dark bands (window frames filmed through)
     border_margin: float = 0.0        # ignore this fraction of width at left/right image edges
-    fov_depth_correction: bool = True  # rescale metric depth for lenses wider/narrower than training       # on failure, also try the N most recent posed frames
+    chain_depth_scale: bool = True    # rescale each new depth map to agree with the previous frame
+    fov_depth_correction: bool = True  # rescale metric depth for lenses wider/narrower than training
+    views_path: str | None = None      # also save per-frame image/depth/sky/pose (.npz) for photo mode
     extra: dict = field(default_factory=dict)
 
 
@@ -233,8 +235,8 @@ class MonoDepthFusionBackend(ReconstructionBackend):
             d = self.depth_model.predict(rgb, fidx).astype(np.float32) * np.float32(fov_scale)
             d[(d < cfg.min_depth_m) | (d > cfg.max_depth_m) | ~np.isfinite(d)] = 0
             d[~flying_pixel_mask(d)] = 0
-            if cfg.mask_sky:
-                d[sky_mask(rgb)] = 0
+            sky = sky_mask(rgb) if cfg.mask_sky else np.zeros(d.shape, bool)
+            d[sky] = 0
             if cfg.mask_occluders:
                 d[frame_occluder_mask(rgb)] = 0
             if cfg.border_margin > 0:
@@ -253,15 +255,17 @@ class MonoDepthFusionBackend(ReconstructionBackend):
                     res = self._estimate_pose(ref, kps, desc, d, K, matcher, cfg)
                     if res is not None:
                         pose, scale = res
-                        d = d * scale
+                        if cfg.chain_depth_scale:
+                            d = d * scale
                         break
                 if pose is None:
                     log.warning("frame %d: tracking lost, starting a new segment", fidx)
             if pose is None:
-                seg = {"depths": [], "poses": [], "kept": [], "refs": []}
+                seg = {"depths": [], "poses": [], "kept": [], "refs": [], "sky": []}
                 segments.append(seg)
                 pose = np.eye(4)
             seg["depths"].append(d)
+            seg["sky"].append(sky)
             seg["poses"].append(pose)
             seg["kept"].append(fidx)
             seg["refs"].append((kps, desc, d, pose))
@@ -274,6 +278,13 @@ class MonoDepthFusionBackend(ReconstructionBackend):
             log.warning("tracking split into %d segments %s; fusing the longest (%d frames)",
                         len(segments), [len(s["kept"]) for s in segments], len(kept))
 
+        if cfg.views_path:
+            rgb_by_idx = dict(frames)
+            np.savez_compressed(
+                cfg.views_path, images=np.stack([rgb_by_idx[fi] for fi in kept]),
+                depths=np.stack(depths).astype(np.float16), sky=np.stack(best["sky"]),
+                poses=np.stack(poses), frames=np.asarray(kept),
+                K=np.array([K.fx, K.fy, K.cx, K.cy]))
         use_tsdf = cfg.fusion == "tsdf" or (cfg.fusion == "auto" and _has_open3d())
         rgbs = {fi: im for fi, im in frames}
         imgs = [rgbs[fi] for fi in kept]
@@ -335,13 +346,14 @@ class MonoDepthFusionBackend(ReconstructionBackend):
 
 
 def sky_mask(rgb: np.ndarray, v_min: int = 170, s_max: int = 60, grad_max: float = 12.0) -> np.ndarray:
-    """Sky (incl. overcast / fog): bright, unsaturated, texture-less pixels connected to the
-    top edge. Metric depth models often put overcast sky *nearer* than buildings, so a
+    """Sky (overcast/fog or clear blue): bright, texture-less pixels that are unsaturated or
+    blue, connected to the top edge. Metric depth models often put overcast sky *nearer* than buildings, so a
     depth cutoff alone can't remove it."""
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     g = cv2.GaussianBlur(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 1.0)
     grad = cv2.blur(cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)), (7, 7))
-    cand = (hsv[..., 2] >= v_min) & (hsv[..., 1] <= s_max) & (grad <= grad_max)
+    blue = (hsv[..., 0] >= 90) & (hsv[..., 0] <= 130)          # clear sky (OpenCV hue 0-180)
+    cand = (hsv[..., 2] >= v_min) & ((hsv[..., 1] <= s_max) | blue) & (grad <= grad_max)
     cand = cv2.morphologyEx(cand.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     _, lab = cv2.connectedComponents(cand)
     top = np.unique(lab[0][lab[0] > 0])

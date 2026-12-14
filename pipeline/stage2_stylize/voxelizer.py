@@ -40,6 +40,64 @@ class VoxelGrid:
         return self.origin + np.asarray(idx, np.float64) * self.voxel_size
 
 
+def _camera_height_over_local_ground(pts: np.ndarray, T: np.ndarray, poses, radius: float = 12.0,
+                                     low_fraction: float = 0.3) -> float | None:
+    """Median camera height above the ground *near the camera path*.
+
+    The scene-wide floor fit prefers the lowest large plane, which for a walk toward a house
+    is distant ground that monocular depth bends ~2 m lower than the lawn underfoot. The
+    ground you actually walked on is the right reference for a hand-held camera height.
+    """
+    from pipeline.common.coords import fit_ground_plane
+
+    if not poses:
+        return None
+    cams = np.array([T[:3, :3] @ np.asarray(q)[:3, 3] + T[:3, 3] for q in poses])
+    step = max(1, len(cams) // 8)
+    sub = pts if len(pts) <= 400_000 else pts[np.random.default_rng(0).choice(len(pts), 400_000, replace=False)]
+    d = np.min(np.linalg.norm(sub[:, None, [0, 2]] - cams[None, ::step, [0, 2]], axis=2), axis=1)
+    near = sub[d < radius]
+    if len(near) < 500:
+        return None
+    low = near[near[:, 1] < np.percentile(near[:, 1], low_fraction * 100)]
+    plane = fit_ground_plane(low, max_tilt_deg=15.0)
+    if plane is None:
+        return None
+    n, c = plane
+    h = float(np.median(cams @ n + c))
+    return h if h > 0.05 else None
+
+
+def level_and_scale(pc: PointCloud, align_ground: bool | None = None,
+                    camera_height: float | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Source points -> leveled Y-up meters (ground at y=0), optionally rescaled so the
+    camera sits ``camera_height`` m above the ground near its path.
+
+    Returns (points, T, scale_info): world = scale_info.get("scale_applied", 1) * (T @ src).
+    """
+    if align_ground is None:
+        align_ground = pc.frame == "opencv_camera" or bool(pc.meta.get("needs_ground_alignment"))
+    pts, T = normalize_scene(pc.points, pc.frame, align_ground=align_ground)
+    if len(pts) == 0:
+        raise ValueError("empty point cloud")
+    scale_info = {}
+    if camera_height is not None:
+        if pc.frame != "opencv_camera":
+            raise ValueError("camera_height needs a camera-frame reconstruction")
+        measured = _camera_height_over_local_ground(pts, T, pc.meta.get("poses_cam_to_world"))
+        if measured is None:
+            measured = float(T[1, 3])        # camera 0 is the source origin -> y after T
+        if measured <= 0.05:
+            raise ValueError(f"camera is {measured:.2f} m above the fitted ground; "
+                             "can't calibrate scale from camera height")
+        s = camera_height / measured
+        pts = pts * np.float32(s)
+        scale_info = {"camera_height_measured_m": round(measured, 3),
+                      "camera_height_target_m": camera_height, "scale_applied": round(s, 4)}
+
+    return pts, T, scale_info
+
+
 def voxelize(
     pc: PointCloud,
     voxel_size: float = 0.25,
@@ -62,21 +120,7 @@ def voxelize(
         raise ValueError("voxel_size must be > 0")
     if align_ground is None:
         align_ground = pc.frame == "opencv_camera" or bool(pc.meta.get("needs_ground_alignment"))
-    pts, T = normalize_scene(pc.points, pc.frame, align_ground=align_ground)
-    if len(pts) == 0:
-        raise ValueError("empty point cloud")
-    scale_info = {}
-    if camera_height is not None:
-        if pc.frame != "opencv_camera":
-            raise ValueError("camera_height needs a camera-frame reconstruction")
-        measured = float(T[1, 3])            # camera 0 is the source origin -> y after T
-        if measured <= 0.05:
-            raise ValueError(f"camera is {measured:.2f} m above the fitted ground; "
-                             "can't calibrate scale from camera height")
-        s = camera_height / measured
-        pts = pts * np.float32(s)
-        scale_info = {"camera_height_measured_m": round(measured, 3),
-                      "camera_height_target_m": camera_height, "scale_applied": round(s, 4)}
+    pts, T, scale_info = level_and_scale(pc, align_ground, camera_height)
 
     if clear_radius > 0 and pc.frame == "opencv_camera":
         # Drop geometry within `clear_radius` m (horizontally) of where the camera stood:

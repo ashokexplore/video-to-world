@@ -4,6 +4,8 @@
     v2w reconstruct VIDEO | --mock-scene  # Stage 1 -> cached scene.ply
     v2w export SCENE.ply                  # Stage 2 -> .glb + viewer .html (+ optional .rbxlx)
     v2w run VIDEO | --mock-scene          # everything, reusing caches
+    v2w bricks VIDEO                      # video -> toy-brick video, same length + audio
+    v2w reimagine VIDEO -s "..."          # video -> AI-reimagined toy-brick world (local model)
     v2w sanitize VIDEO                    # strip GPS/device/date metadata (no re-encode)
     v2w view out/scene.html               # open the 3D viewer in your browser
     v2w themes                            # list theme packs
@@ -23,7 +25,7 @@ import typer
 from pipeline import cache
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
-                  help="Phone video -> 3D -> toy-block world (.glb + browser viewer). CPU only.")
+                  help="Phone video -> toy-brick video (v2w bricks), or an experimental 3D scene. CPU only.")
 log = logging.getLogger("v2w")
 
 
@@ -103,7 +105,8 @@ def _reconstruct(video: Optional[Path], mock_scene: bool, frames: int, max_width
     if scene != "indoor" or max_depth != preset["max_depth_m"]:
         params.update(scene=scene, max_depth=max_depth)   # keeps existing indoor cache keys
     out = cache.scene_ply_path(fdir, backend, params)
-    if out.exists() and not force:
+    views = out.with_suffix(".views.npz")      # per-frame image/depth/pose for --style photo
+    if out.exists() and not force and (views.exists() or backend != "mono_depth_fusion"):
         _echo(f"[reconstruct] cache hit: {out}")
         return out
     kwargs = {}
@@ -117,7 +120,8 @@ def _reconstruct(video: Optional[Path], mock_scene: bool, frames: int, max_width
         tsdf_voxel_m=preset["tsdf_voxel_m"], tsdf_trunc_m=preset["tsdf_trunc_m"],
         min_depth_m=preset.get("min_depth_m", 0.1), mask_sky=preset.get("mask_sky", False),
         mask_occluders=preset.get("mask_occluders", False),
-        border_margin=preset.get("border_margin", 0.0)))
+        border_margin=preset.get("border_margin", 0.0),
+        views_path=str(views) if backend == "mono_depth_fusion" else None))
     pc.meta["scene"] = scene
     write_ply(out, pc)
     _echo(f"[reconstruct] {len(pc):,} points ({pc.meta.get('fusion')}, "
@@ -127,6 +131,57 @@ def _reconstruct(video: Optional[Path], mock_scene: bool, frames: int, max_width
 
 
 # ---------------------------------------------------------------- stage 2 ---
+
+def _export_photo(ply: Path, out: Optional[Path], camera_height: Optional[float],
+                  step: int = 4) -> dict:
+    """Photo mode: keyframes as textures on their own depth surfaces (looks like the video)."""
+    from pipeline.common.pointcloud import read_ply
+    from pipeline.exporters.glb_exporter import export_photo_glb, write_preview_html
+    from pipeline.stage2_stylize.photo_mesh import build_photo_scene
+    from pipeline.stage2_stylize.voxelizer import level_and_scale
+
+    t = time.perf_counter()
+    pc = read_ply(ply)
+    _, T, info = level_and_scale(pc, None, camera_height)
+    if "scale_applied" in info:
+        _echo(f"[export] scale x{info['scale_applied']}: camera measured "
+              f"{info['camera_height_measured_m']} m above ground -> {camera_height} m")
+    with np.load(ply.with_suffix(".views.npz")) as z:
+        views = {k: z[k] for k in z.files}
+    scene = build_photo_scene(views, T, info.get("scale_applied", 1.0), step=step)
+    out = (out or Path("out") / f"{ply.stem}-photo.glb").with_suffix(".glb")
+    g = export_photo_glb(scene, out)
+    sky = "#%02x%02x%02x" % scene.sky_rgb
+    html = write_preview_html(
+        g, f"photo mode, {scene.stats['frames']} video frames, {scene.stats['triangles']:,} triangles",
+        eye=scene.eye, target=scene.eye + scene.forward * scene.stats["focus_m"],
+        vfov_deg=scene.vfov_deg, photo=True, background=sky,
+        orbit_limit=(15.0, 8.0, max(0.5, scene.stats["focus_m"] - scene.stats["path_length_m"])))
+    report = {"style": "photo", **scene.stats, "glb": str(g), "viewer_html": str(html),
+              "path": str(g), "camera_world_m": [round(float(v), 3) for v in scene.eye], **info,
+              "mb": round(g.stat().st_size / 2**20, 1), "seconds": round(time.perf_counter() - t, 2)}
+    out.with_suffix(".report.json").write_text(json.dumps(report, indent=2))
+    _echo(f"[export] photo: {scene.stats['frames']} frames -> {scene.stats['triangles']:,} textured "
+          f"triangles -> {g} ({report['mb']} MB, {report['seconds']}s)")
+    _echo(f"[export] view it:  v2w view {html}   (or double-click it)")
+    return report
+
+
+def _export_any(style: str, ply: Path, out: Optional[Path], camera_height: Optional[float],
+                rbxlx: bool, blocks_args: tuple) -> dict:
+    if style not in ("photo", "blocks"):
+        raise typer.BadParameter("--style must be photo or blocks")
+    if style == "photo" and (rbxlx or (out is not None and out.suffix.lower() == ".rbxlx")):
+        _echo("[export] .rbxlx needs blocks; using --style blocks")
+        style = "blocks"
+    if style == "photo" and not ply.with_suffix(".views.npz").exists():
+        _echo("[export] no per-frame views next to this scene (mock scene or old cache); "
+              "using --style blocks")
+        style = "blocks"
+    if style == "photo":
+        return _export_photo(ply, out, camera_height)
+    return _export(ply, *blocks_args[:4], out, rbxlx, camera_height, *blocks_args[5:])
+
 
 def _export(ply: Path, theme_name: str, voxel_size: Optional[float], studs_per_meter: Optional[float],
             min_points: int, out: Optional[Path], rbxlx: bool,
@@ -144,8 +199,30 @@ def _export(ply: Path, theme_name: str, voxel_size: Optional[float], studs_per_m
     if theme.status == "stub":
         _echo(f"[export] note: theme '{theme.name}' is a stub (Phase 2 placeholder values)")
     pc = read_ply(ply)
-    grid = voxelize(pc, voxel_size or theme.voxel_size_m, min_points=min_points,
-                    camera_height=camera_height, clear_radius=clear_radius)
+    view = None
+    views_path = ply.with_suffix(".views.npz")
+    if pc.frame == "opencv_camera" and views_path.exists():
+        # Blocks from the cleaned per-frame surfaces (best frame per spot, ghosts carved,
+        # sky excluded): tidier shapes and truer colours than the fused scan.
+        from pipeline.common.pointcloud import PointCloud
+        from pipeline.stage2_stylize.photo_mesh import build_photo_scene, surface_points
+        from pipeline.stage2_stylize.voxelizer import level_and_scale
+
+        _, T, info = level_and_scale(pc, None, camera_height)
+        with np.load(views_path) as z:
+            views = {k: z[k] for k in z.files}
+        ps = build_photo_scene(views, T, info.get("scale_applied", 1.0), step=2, backdrop_push=1.0)
+        pts, cols = surface_points(ps)
+        # Camera at the origin, so the voxelizer reports where it stood (camera_world_m).
+        pc = PointCloud(pts - ps.eye.astype(np.float32), cols, frame="y_up",
+                        meta={**pc.meta, "source": "frame_surfaces"})
+        grid = voxelize(pc, voxel_size or theme.voxel_size_m, min_points=min_points,
+                        align_ground=False, clear_radius=clear_radius)
+        grid.meta.update(info)
+        view = (ps.forward, ps.vfov_deg, ps.stats["focus_m"], ps.stats["path_length_m"])
+    else:
+        grid = voxelize(pc, voxel_size or theme.voxel_size_m, min_points=min_points,
+                        camera_height=camera_height, clear_radius=clear_radius)
     if "scale_applied" in grid.meta:
         _echo(f"[export] scale x{grid.meta['scale_applied']}: camera measured "
               f"{grid.meta['camera_height_measured_m']} m above ground -> {camera_height} m")
@@ -163,7 +240,14 @@ def _export(ply: Path, theme_name: str, voxel_size: Optional[float], studs_per_m
     g = export_glb(scene, base.with_suffix(".glb"))
     report["glb"] = str(g)
     eye = target = None
-    if scene.viewpoint is not None and scene.boxes:
+    viewer_kw = {}
+    if view is not None and scene.viewpoint is not None:
+        # Open exactly where the video starts: same position, direction and field of view.
+        fwd, vfov, focus, walked = view
+        eye = np.asarray(scene.viewpoint, float)
+        target = eye + np.asarray(fwd) * focus
+        viewer_kw = {"vfov_deg": vfov, "orbit_limit": (25.0, 10.0, max(0.5, focus - walked))}
+    elif scene.viewpoint is not None and scene.boxes:
         # Open the viewer where the video was filmed from, looking at the scene's middle.
         eye = np.asarray(scene.viewpoint, float)
         mid = (np.array([scene.box_world_min_max(b)[0] for b in scene.boxes]) +
@@ -171,13 +255,15 @@ def _export(ply: Path, theme_name: str, voxel_size: Optional[float], studs_per_m
         flat = np.array([mid[0] - eye[0], 0.0, mid[2] - eye[2]])
         dist = float(np.linalg.norm(flat))
         if dist > 1e-3:
-            target = eye + flat / dist * min(dist, 10.0)
+            fwd = flat / dist
+            target = eye + fwd * min(dist, 10.0)
             target[1] = eye[1] * 0.8
+            eye = eye - fwd * 4.0 + np.array([0.0, 1.5, 0.0])   # step back + up: overview
         else:
             eye = None
     report["viewer_html"] = str(write_preview_html(
         g, f"{len(scene.boxes):,} blocks, {report['voxels']:,} voxels, theme {theme.display_name}",
-        eye=eye, target=target))
+        eye=eye, target=target, **viewer_kw))
     if rbxlx:
         rb = export_rbxlx(scene, base.with_suffix(".rbxlx"), studs_per_meter)
         report["rbxlx"] = {k: rb[k] for k in ("path", "parts", "bounds_studs", "spawn_studs",
@@ -226,6 +312,8 @@ SCENE_PRESETS = {
                 "border_margin": 0.04},
 }
 ThemeOpt = typer.Option("toy_blocks", "--theme", "-t")
+StyleOpt = typer.Option("blocks", "--style",
+                        help="blocks (toy blocks, default) | photo (video frames as textures)")
 VoxelOpt = typer.Option(None, "--voxel-size", help="Meters per voxel (default from theme).")
 SpmOpt = typer.Option(None, "--studs-per-meter", help="Default from theme (3-4).")
 MinPtsOpt = typer.Option(3, "--min-points", help="Drop voxels with fewer points (noise).")
@@ -259,10 +347,10 @@ def export(ply: Path = typer.Argument(..., exists=True, dir_okay=False),
            studs_per_meter: Optional[float] = SpmOpt, min_points: int = MinPtsOpt,
            out: Optional[Path] = typer.Option(None, "--out", "-o"), rbxlx: bool = RbxlxOpt,
            camera_height: Optional[float] = CamHOpt, fill_floor: Optional[bool] = FillFloorOpt,
-           clear_radius: float = ClearOpt):
-    """Stage 2: .ply -> voxels -> greedy blocks -> themed .glb + viewer (+ optional .rbxlx)."""
-    typer.echo(json.dumps(_export(ply, theme, voxel_size, studs_per_meter, min_points, out, rbxlx,
-                                  camera_height, fill_floor, clear_radius), indent=2))
+           clear_radius: float = ClearOpt, style: str = StyleOpt):
+    """Stage 2: .ply -> photo-textured .glb (default) or toy blocks, + browser viewer."""
+    typer.echo(json.dumps(_export_any(style, ply, out, camera_height, rbxlx, (
+        theme, voxel_size, studs_per_meter, min_points, None, fill_floor, clear_radius)), indent=2))
 
 
 @app.command()
@@ -275,13 +363,80 @@ def run(video: Optional[Path] = typer.Argument(None, exists=True, dir_okay=False
         studs_per_meter: Optional[float] = SpmOpt, min_points: int = MinPtsOpt,
         out: Optional[Path] = typer.Option(None, "--out", "-o"), rbxlx: bool = RbxlxOpt,
         camera_height: Optional[float] = CamHOpt, fill_floor: Optional[bool] = FillFloorOpt,
-        clear_radius: float = ClearOpt, cache_dir: Path = CacheOpt, force: bool = typer.Option(False, "--force")):
-    """End-to-end: video (or --mock-scene) -> .rbxlx, reusing cached Stage 1 output."""
+        clear_radius: float = ClearOpt, cache_dir: Path = CacheOpt, force: bool = typer.Option(False, "--force"),
+        style: str = StyleOpt):
+    """End-to-end: video (or --mock-scene) -> 3D .glb + viewer, reusing cached Stage 1 output."""
     ply = _reconstruct(video, mock_scene, frames, max_width, backend, model_id, hfov, fusion,
                        cache_dir, force, scene, max_depth)
-    report = _export(ply, theme, voxel_size, studs_per_meter, min_points, out, rbxlx,
-                     camera_height, fill_floor, clear_radius)
+    report = _export_any(style, ply, out, camera_height, rbxlx, (
+        theme, voxel_size, studs_per_meter, min_points, None, fill_floor, clear_radius))
     typer.echo(report["path"])
+
+
+@app.command()
+def bricks(video: Path = typer.Argument(..., exists=True, dir_okay=False),
+           out: Optional[Path] = typer.Option(None, "--out", "-o",
+                                              help="Default: out/<name>-bricks.mp4"),
+           across: int = typer.Option(80, "--bricks", min=10, max=400,
+                                      help="Bricks across the frame width (more = finer)."),
+           palette: str = typer.Option("none", "--palette",
+                                       help="none (the video's own colours) or a theme name, e.g. toy_blocks"),
+           smoothing: float = typer.Option(0.5, "--smoothing", min=0.0, max=0.95,
+                                           help="Hold brick colours between frames (less flicker)."),
+           studs: bool = typer.Option(True, "--studs/--no-studs"),
+           max_height: Optional[int] = typer.Option(None, "--max-height",
+                                                    help="Downscale output, e.g. 720.")):
+    """Video -> toy-brick video: every frame rebuilt from bricks, same length, original audio."""
+    from pipeline.video_style.toy_bricks import BrickStyle, stylize_video
+
+    pal = None
+    if palette.lower() != "none":
+        from pipeline.stage2_stylize.theme_engine import load_theme
+
+        pal = load_theme(palette).palette_rgb()
+    out = out or Path("out") / f"{video.stem}-bricks.mp4"
+    _warn_sensitive(video)
+    t = time.perf_counter()
+    res = stylize_video(video, out, BrickStyle(bricks_across=across, palette=pal,
+                                                smoothing=smoothing, stud=studs),
+                        max_height=max_height,
+                        progress=lambda n: _echo(f"[bricks] {n} frames"))
+    _echo(f"[bricks] {res['frames']} frames, {res['bricks']} bricks of {res['brick_px']} px, "
+          f"audio {'kept' if res['audio'] else 'none in source'} -> {out} "
+          f"({time.perf_counter() - t:.1f}s)")
+    typer.echo(str(out))
+
+
+@app.command()
+def reimagine(video: Path = typer.Argument(..., exists=True, dir_okay=False),
+              scene: str = typer.Option(..., "--scene-text", "-s",
+                                        help='What the video shows, with colours, e.g. "a dark grey '
+                                             'house, a palm tree on a green lawn, a black SUV"'),
+              out: Optional[Path] = typer.Option(None, "--out", "-o",
+                                                 help="Default: out/<name>-toyworld.mp4"),
+              fps: float = typer.Option(8.0, "--fps", help="Redrawn frames per second (stop-motion)."),
+              width: int = typer.Option(640, "--width", help="Generation width (output is 2x)."),
+              strength: float = typer.Option(0.85, "--strength", min=0.3, max=1.0,
+                                             help="How far to reimagine (higher = more toy, less like the video)."),
+              seed: int = typer.Option(7, "--seed"),
+              seconds: Optional[float] = typer.Option(None, "--seconds",
+                                                      help="Only the first N seconds (quick preview).")):
+    """Video -> AI-reimagined toy-brick world video (Stable Diffusion + depth), original audio.
+
+    Needs `pip install -e '.[ai]'`; ~3.6 GB of model weights download on first use."""
+    from pipeline.video_style.reimagine import ReimagineStyle, reimagine_video
+
+    out = out or Path("out") / f"{video.stem}-toyworld.mp4"
+    _warn_sensitive(video)
+    st = ReimagineStyle(scene=scene, fps=fps, width=width, strength=strength, seed=seed)
+
+    def prog(n, secs):
+        _echo(f"[reimagine] frame {n}, {secs / n:.1f}s/frame")
+
+    res = reimagine_video(video, out, st, max_seconds=seconds, progress=prog)
+    _echo(f"[reimagine] {res['frames']} frames at {res['fps']} fps, {res['size']}, audio "
+          f"{'kept' if res['audio'] else 'none in source'} -> {out} ({res['seconds']}s)")
+    typer.echo(str(out))
 
 
 @app.command()

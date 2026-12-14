@@ -15,3 +15,5 @@ venv/
 *.MOV
 *.mp4
 *.m4v
+
+# Sample stills in samples/ are plain JPEGs (no video, no metadata) and are committed.

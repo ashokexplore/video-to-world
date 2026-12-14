@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "video-to-world"
 version = "0.1.0"
-description = "Phone video -> 3D reconstruction -> toy-block world (.glb + browser viewer), CPU only"
+description = "Phone video -> toy-brick video (filter or AI-reimagined), plus an experimental 3D path"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -18,6 +18,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# AI reimagining (v2w reimagine): Stable Diffusion 1.5 + depth ControlNet + LCM, ~3.6 GB weights on first use.
+ai = ["torch>=2.1", "transformers>=4.40", "diffusers>=0.30", "accelerate", "peft", "safetensors"]
 # Stage 1 real reconstruction (CPU). Heavy; not needed for --mock-scene.
 recon = [
     "open3d>=0.18",
