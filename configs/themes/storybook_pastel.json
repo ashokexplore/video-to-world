@@ -1,0 +1,59 @@
+{
+  "name": "storybook_pastel",
+  "display_name": "Storybook Pastel",
+  "status": "stub",
+  "description": "Phase 2 stub. Flat-shaded pastel palette, smooth blocks, warm low-contrast lighting and a soft hazy atmosphere. Palette/lighting values are first-pass guesses for art review.",
+  "voxel_size_m": 0.2,
+  "studs_per_meter": 4.0,
+  "color": { "space": "lab", "saturation": 0.8, "brightness": 1.12, "smoothing_passes": 2 },
+  "palette": [
+    { "name": "Blush pink",     "rgb": [244, 194, 194], "material": "SmoothPlastic" },
+    { "name": "Peach",          "rgb": [255, 214, 170], "material": "SmoothPlastic" },
+    { "name": "Butter",         "rgb": [253, 240, 170], "material": "SmoothPlastic" },
+    { "name": "Mint",           "rgb": [190, 232, 205], "material": "SmoothPlastic" },
+    { "name": "Sage",           "rgb": [168, 196, 160], "material": "SmoothPlastic" },
+    { "name": "Baby blue",      "rgb": [180, 212, 240], "material": "SmoothPlastic" },
+    { "name": "Periwinkle",     "rgb": [190, 190, 236], "material": "SmoothPlastic" },
+    { "name": "Lilac",          "rgb": [214, 190, 230], "material": "SmoothPlastic" },
+    { "name": "Cream",          "rgb": [250, 245, 232], "material": "SmoothPlastic" },
+    { "name": "Latte",          "rgb": [206, 180, 150], "material": "SmoothPlastic" },
+    { "name": "Cocoa",          "rgb": [150, 118, 100], "material": "SmoothPlastic" },
+    { "name": "Dove grey",      "rgb": [196, 196, 204], "material": "SmoothPlastic" },
+    { "name": "Slate lavender", "rgb": [120, 116, 140], "material": "SmoothPlastic" }
+  ],
+  "part": {
+    "top_surface": "Smooth",
+    "bottom_surface": "Smooth",
+    "side_surface": "Smooth",
+    "reflectance": 0.0,
+    "cast_shadow": true
+  },
+  "lighting": {
+    "technology": "Future",
+    "ambient": [150, 140, 150],
+    "outdoor_ambient": [180, 170, 175],
+    "brightness": 1.6,
+    "clock_time": 16.5,
+    "geographic_latitude": 30.0,
+    "global_shadows": true,
+    "environment_diffuse_scale": 1.0,
+    "environment_specular_scale": 0.2,
+    "fog_color": [255, 236, 240],
+    "fog_start": 0.0,
+    "fog_end": 100000.0,
+    "atmosphere": {
+      "density": 0.35,
+      "offset": 0.1,
+      "color": [255, 228, 236],
+      "decay": [200, 180, 220],
+      "glare": 0.3,
+      "haze": 1.5
+    }
+  },
+  "spawn": {
+    "rgb": [250, 245, 232],
+    "material": "SmoothPlastic",
+    "size_studs": [6.0, 1.0, 6.0],
+    "clearance_studs": 7.0
+  }
+}

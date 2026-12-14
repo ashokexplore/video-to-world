@@ -1,0 +1,199 @@
+{
+  "name": "toy_blocks",
+  "display_name": "Toy Blocks",
+  "status": "stable",
+  "description": "Default. Bright toy-brick palette, 0.25 m blocks, flat-shaded. Material/surface/lighting fields only affect the optional .rbxlx export.",
+  "voxel_size_m": 0.25,
+  "studs_per_meter": 4.0,
+  "color": {
+    "space": "lab",
+    "saturation": 1.25,
+    "brightness": 1.05,
+    "smoothing_passes": 1
+  },
+  "palette": [
+    {
+      "name": "Bright red",
+      "rgb": [
+        196,
+        40,
+        28
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Bright blue",
+      "rgb": [
+        13,
+        105,
+        172
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Medium blue",
+      "rgb": [
+        110,
+        153,
+        202
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Sand blue",
+      "rgb": [
+        116,
+        134,
+        157
+      ],
+      "material": "SmoothPlastic"
+    },
+    {
+      "name": "Bright yellow",
+      "rgb": [
+        245,
+        205,
+        48
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Bright orange",
+      "rgb": [
+        218,
+        133,
+        65
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Bright green",
+      "rgb": [
+        75,
+        151,
+        75
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Dark green",
+      "rgb": [
+        40,
+        127,
+        71
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Brick yellow",
+      "rgb": [
+        215,
+        197,
+        154
+      ],
+      "material": "SmoothPlastic"
+    },
+    {
+      "name": "Nougat",
+      "rgb": [
+        204,
+        142,
+        105
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Reddish brown",
+      "rgb": [
+        105,
+        64,
+        40
+      ],
+      "material": "WoodPlanks"
+    },
+    {
+      "name": "Medium stone grey",
+      "rgb": [
+        163,
+        162,
+        165
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Dark stone grey",
+      "rgb": [
+        99,
+        95,
+        98
+      ],
+      "material": "Plastic"
+    },
+    {
+      "name": "Institutional white",
+      "rgb": [
+        248,
+        248,
+        248
+      ],
+      "material": "SmoothPlastic"
+    },
+    {
+      "name": "Black",
+      "rgb": [
+        27,
+        42,
+        53
+      ],
+      "material": "Plastic"
+    }
+  ],
+  "part": {
+    "top_surface": "Studs",
+    "bottom_surface": "Inlet",
+    "side_surface": "Smooth",
+    "reflectance": 0.0,
+    "cast_shadow": true
+  },
+  "lighting": {
+    "technology": "ShadowMap",
+    "ambient": [
+      70,
+      70,
+      70
+    ],
+    "outdoor_ambient": [
+      128,
+      128,
+      128
+    ],
+    "brightness": 2.0,
+    "clock_time": 14.0,
+    "geographic_latitude": 41.73,
+    "global_shadows": true,
+    "environment_diffuse_scale": 0.5,
+    "environment_specular_scale": 0.5,
+    "fog_color": [
+      192,
+      192,
+      192
+    ],
+    "fog_start": 0.0,
+    "fog_end": 100000.0,
+    "atmosphere": null
+  },
+  "spawn": {
+    "rgb": [
+      163,
+      162,
+      165
+    ],
+    "material": "Plastic",
+    "size_studs": [
+      6.0,
+      1.0,
+      6.0
+    ],
+    "clearance_studs": 7.0
+  }
+}
